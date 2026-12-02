@@ -1,0 +1,239 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+
+{% block content %}
+{% set st = status %}
+
+{# ------------------------------------------------------------ status -- #}
+<div class="card" id="status">
+  <div class="card-head">
+    <div>
+      <h3>{{ icon('chat') }} WhatsApp (WA)</h3>
+      <p>Jembatan WhatsApp (Baileys) hanya relay pesan ke Ollama/bodap. Otak dan
+         penjaga nilai tetap di server. Sambung ke WhatsApp dengan scan kode QR
+         dari HP (Menu: <strong>Perangkat Tertaut</strong>).</p>
+    </div>
+    <span class="badge {{ 'badge-success' if st.terhubung else ('badge-warn' if (st.menunggu_pairing or st.menunggu_sambung) else ('badge-muted' if not st.aktif or not st.siap else 'badge-danger')) }}">
+      {{ 'Terhubung' if st.terhubung else ('Menunggu pairing' if st.menunggu_pairing else ('Mencoba menyambung' if st.menunggu_sambung else ('Aktif' if st.aktif and st.siap else 'Tidak siap'))) }}
+    </span>
+  </div>
+  <div class="card-body">
+    <div class="form-grid">
+      <div class="field">
+        <label>Status</label>
+        <div id="status-teks" class="hint">{{ st.pesan or '—' }}</div>
+      </div>
+      <div class="field">
+        <label>Nomor WhatsApp</label>
+        <div class="hint">{{ st.nomor or '—' }}</div>
+      </div>
+      <div class="field">
+        <label>Node.js</label>
+        <div class="hint">{{ 'Terpasang' if st.node else 'Belum terpasang' }}</div>
+      </div>
+      <div class="field">
+        <label>Baileys</label>
+        <div class="hint">{{ 'Terpasang' if st.baileys else 'Belum terpasang' }}</div>
+      </div>
+    </div>
+    {% if not st.siap %}
+      <p class="hint" style="margin-top:.6rem">
+        Node.js atau Baileys belum terpasang. Pasang Node.js, lalu jalankan
+        <code>npm install</code> di folder <code>wa-bridge</code>, kemudian
+        aktifkan di bawah.
+      </p>
+    {% endif %}
+    <p class="hint" style="margin-top:.6rem">
+      Bot membalas pesan yang <strong>masuk dari nomor lain</strong> ke nomor WA
+      yang tertaut di sini. Anda juga bisa <strong>chat ke diri sendiri</strong>
+      di nomor WA pribadi Anda — bot akan menjawabnya. Balasan bot
+      otomatis <strong>tidak dibalas ulang</strong> (anti-ulang) agar tidak
+      berputar sendiri.
+    </p>
+  </div>
+</div>
+
+{# ------------------------------------------------------------ pairing -- #}
+<div class="card" id="pasang">
+  <div class="card-head">
+    <div>
+      <h3>{{ icon('camera') }} Pasangan (Pairing)</h3>
+      <p>Scan kode QR ini dengan WhatsApp di HP untuk menautkan jembatan.</p>
+    </div>
+    <button class="btn btn-sm" type="button" onclick="muatQrUlang()">Muat ulang QR</button>
+  </div>
+  <div class="card-body">
+    <div id="qr-kotak" class="qr-kotak">
+      <img id="qr-gambar" alt="Kode QR pasangan" style="display:none">
+      <p id="qr-teks" class="hint">Kode QR akan tampil di sini bila jembatan menunggu pasangan.</p>
+    </div>
+  </div>
+</div>
+
+{# ------------------------------------------------------------ pengaturan -- #}
+<div class="card" id="pengaturan">
+  <div class="card-head">
+    <div>
+      <h3>{{ icon('cog') }} Pengaturan</h3>
+      <p>Aktifkan jembatan dan atur port lokalnya.</p>
+    </div>
+  </div>
+  <div class="card-body">
+    <form method="post" action="/wa/pengaturan">
+      <div class="form-grid">
+        <div class="field">
+          <label class="cek-bot-judul" for="aktif"><strong>Aktifkan WhatsApp</strong></label>
+          <label class="cek-bot-isi" for="aktif">
+            <input type="checkbox" id="aktif" name="aktif" value="1"
+                   {{ 'checked' if cfg.wa_aktif == '1' }}>
+            <small>Hanya bila aktif, bodap menerima dan mengirim pesan via WhatsApp.</small>
+          </label>
+        </div>
+        <div class="field">
+          <label for="port">Port lokal bridge</label>
+          <input type="number" id="port" name="port" value="{{ cfg.wa_port }}" min="1024" max="65535">
+          <span class="hint">Port HTTP lokal jembatan (bawaan 8799).</span>
+        </div>
+      </div>
+      <div class="form-aksi">
+        <button class="btn btn-primary" type="submit">Simpan pengaturan</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+{# ------------------------------------------------------------ uji & kirim -- #}
+<div class="card" id="uji">
+  <div class="card-head">
+    <div>
+      <h3>{{ icon('bell') }} Uji &amp; Kirim</h3>
+      <p>Uji jembatan dengan pesan masuk simulasi, atau kirim pesan keluar.</p>
+    </div>
+  </div>
+  <div class="card-body">
+    <form method="post" action="/wa/uji" class="form-grid">
+      <div class="field">
+        <label for="uji-dari">Nomor uji</label>
+        <input type="text" id="uji-dari" name="dari" value="uji@s.whatsapp.net">
+      </div>
+      <div class="field">
+        <label for="uji-teks">Teks uji</label>
+        <input type="text" id="uji-teks" name="teks" placeholder="berapa jumlah siswa?" required>
+      </div>
+      <div class="form-aksi">
+        <button class="btn" type="submit">Uji masuk</button>
+      </div>
+    </form>
+    <hr class="pembatas">
+    <form method="post" action="/wa/kirim" class="form-grid">
+      <div class="field">
+        <label for="kirim-no">Nomor tujuan</label>
+        <input type="text" id="kirim-no" name="no" placeholder="628xxxxxxxxxx@s.whatsapp.net" required>
+      </div>
+      <div class="field">
+        <label for="kirim-teks">Teks</label>
+        <input type="text" id="kirim-teks" name="teks" placeholder="Pesan keluar" required>
+      </div>
+      <div class="form-aksi">
+        <button class="btn" type="submit">Kirim via WA</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+{# ------------------------------------------------------------ log bridge -- #}
+<div class="card" id="log">
+  <div class="card-head">
+    <div>
+      <h3>{{ icon('file') }} Log bridge (diagnosis)</h3>
+      <p>Tunjukkan apa yang diterima bridge — untuk cek self-chat tidak dibalas.</p>
+    </div>
+    <button class="btn btn-sm" type="button" onclick="muatLog()">Muat log</button>
+  </div>
+  <div class="card-body">
+    <pre id="log-teks" class="hint" style="white-space:pre-wrap;max-height:340px;overflow:auto;margin:0">Klik «Muat log» untuk melihat ekor log bridge.</pre>
+  </div>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function muatLog() {
+  const pre = document.getElementById('log-teks');
+  try {
+    const r = await fetch('/wa/log', { cache: 'no-store' });
+    const teks = await r.text();
+    pre.textContent = teks || '(log kosong)';
+  } catch (e) {
+    pre.textContent = 'Gagal memuat log.';
+  }
+}
+async function muatQr(baru) {
+  const img = document.getElementById('qr-gambar');
+  const kotak = document.getElementById('qr-kotak');
+  const teks = document.getElementById('qr-teks');
+  // «Muat ulang QR» memicu reconnect (bukan sekadar membaca QR kosong),
+  // supaya QR langsung muncul tanpa harus restart proses.
+  if (baru) {
+    try { await fetch('/wa/reconnect', { method: 'POST' }); } catch (e) {}
+  }
+  try {
+    const r = await fetch('/wa/qr', { cache: 'no-store' });
+    if (!r.ok) throw new Error('gagal');
+    const j = await r.json();
+    if (j.ok && j.png) {
+      img.src = 'data:image/png;base64,' + j.png;
+      img.style.display = 'block';
+      teks.style.display = 'none';
+      teks.textContent = 'Scan kode QR ini di HP WhatsApp (Menu: Perangkat Tertaut).';
+      return true;
+    }
+    img.style.display = 'none';
+    teks.style.display = 'block';
+    teks.textContent = j.detail || 'Belum ada kode QR. Tunggu sebentar lalu muat ulang.';
+    return false;
+  } catch (e) {
+    teks.style.display = 'block';
+    teks.textContent = 'Gagal memuat QR — coba «Muat ulang QR».';
+    return false;
+  }
+}
+async function muatStatus() {
+  let s = null;
+  try {
+    const r = await fetch('/wa/status.json', { cache: 'no-store' });
+    s = await r.json();
+  } catch (e) { /* abaikan */ }
+  if (s) {
+    // Saat bridge sedang mencoba menyambung, tampilkan keadaan stabil —
+    // jangan biarkan teks flip-flop «terputus/terhubung» tiap detik.
+    document.getElementById('status-teks').textContent =
+      (s.menunggu_sambung && !s.terhubung) ? 'Mencoba menyambung…' : (s.pesan || '—');
+    document.getElementById('status-teks').textContent = s.pesan || '—';
+    // QR bisa muncul setelah beberapa detik — selalu coba ambil (tidak hanya
+    // saat flag menunggu_pairing sudah benar, agar tidak tertinggal).
+    if (!s.terhubung) {
+      const dapat = await muatQr(false);
+      // Antisipasi: bila belum terhubung dan QR tetap tidak muncul, minta
+      // reconnect otomatis (mis. setelah loggedOut/loop) supaya QR muncul
+      // tanpa harus restart proses.
+      if (!dapat && !s.terhubung && !s.menunggu_pairing && !s.menunggu_sambung) {
+        if (!muatStatus._reco && !muatStatus._tercoba) {
+          muatStatus._tercoba = true;
+          setTimeout(() => { muatStatus._reco = true; fetch('/wa/reconnect', { method: 'POST' }).catch(()=>{}); }, 3000);
+        }
+      }
+      if (dapat || s.menunggu_sambung) { muatStatus._tercoba = false; muatStatus._reco = false; }
+    }
+  }
+}
+// Tombol «Muat ulang QR» → reconnect lalu muat QR (QR langsung muncul,
+// tidak perlu restart proses).
+function muatQrUlang() { return muatQr(true); }
+muatQr(false);
+muatStatus();
+setInterval(muatStatus, 4000);
+setInterval(() => muatQr(false), 6000);
+</script>
+{% endblock %}
