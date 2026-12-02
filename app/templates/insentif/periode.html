@@ -123,6 +123,33 @@
                 </p>
               </form>
               {% if orang.gtk_id %}
+              <div class="ttd-penerima">
+                <p class="muted"><strong>Tanda tangan</strong> (otomatis
+                cetak di kolom TTD SPJ):
+                {% if ttd_gtk.get(orang.gtk_id) %}
+                <img src="/insentif/ttd/berkas/{{ orang.gtk_id }}"
+                     alt="Tanda tangan {{ orang.nama_tampil }}"
+                     style="height:44px;vertical-align:middle;margin-right:8px">
+                <form class="inline-form" method="post"
+                      action="/insentif/periode/{{ periode.id }}/ttd/penerima/hapus"
+                      onsubmit="return confirm('Hapus tanda tangan'
+                        {{ orang.nama_tampil }}? Kolom TTD SPJ kembali titik.)'">
+                  <input type="hidden" name="gtk_id" value="{{ orang.gtk_id }}">
+                  <button class="btn btn-sm" type="submit">Hapus ttd</button>
+                </form>
+                {% endif %}
+              </div>
+              <form class="inline-form" method="post"
+                    enctype="multipart/form-data"
+                    action="/insentif/periode/{{ periode.id }}/ttd/penerima">
+                <input type="hidden" name="gtk_id" value="{{ orang.gtk_id }}">
+                <input type="file" name="berkas"
+                       accept="image/png,image/jpeg,image/webp,image/bmp"
+                       title="PNG, JPEG, WEBP atau BMP" required>
+                <button class="btn btn-sm" type="submit">Unggah ttd</button>
+              </form>
+              {% endif %}
+              {% if orang.gtk_id %}
               <form class="inline-form" method="post" action="/insentif/roster/{{ orang.id }}/bawaan">
                 <input type="hidden" name="dokumen" value="{{ dokumen }}">
                 <button class="btn btn-sm" type="submit">Jadikan bawaan bulan berikut</button>

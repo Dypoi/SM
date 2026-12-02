@@ -749,6 +749,63 @@ def baca_ttd(periode: Mapping[str, Any]) -> dict[str, str]:
     return hasil
 
 
+# --------------------------------------------------------------------------- #
+# --------------------------------------------------------------------------- #
+# Tanda tangan per penerima (gambar; tabel insentif_ttd)
+# --------------------------------------------------------------------------- #
+def simpan_ttd_gtk(gtk_id: int, path: str, nama_berkas: str = "") -> None:
+    """Catat/ganti gambar tanda tangan satu orang (path berkas di UPLOAD_DIR)."""
+    if not gtk_id:
+        raise ValueError("Pilih penerima untuk tanda tangan itu.")
+    if not path:
+        raise ValueError("Berkas tanda tangan tidak ditemukan.")
+    db.execute(
+        "INSERT INTO insentif_ttd(gtk_id, path, nama_berkas, diubah) "
+        "VALUES(?, ?, ?, datetime('now','localtime')) "
+        "ON CONFLICT(gtk_id) DO UPDATE SET path = excluded.path, "
+        "nama_berkas = excluded.nama_berkas, diubah = datetime('now','localtime')",
+        (gtk_id, path, nama_berkas or None),
+    )
+
+
+def baca_ttd_gtk(gtk_id: int) -> dict[str, str] | None:
+    """Baris tanda tangan satu orang: {gtk_id, path, nama_berkas, diubah}."""
+    return db.row_to_dict(
+        db.query_one(
+            "SELECT gtk_id, path, nama_berkas, diubah FROM insentif_ttd "
+            "WHERE gtk_id = ?",
+            (gtk_id,),
+        )
+    )
+
+
+def ttd_path_peta(gtk_ids) -> dict[int, str]:
+    """{gtk_id: path} untuk id-id yang punya tanda tangan."""
+    wanted: set[int] = set()
+    for nilai in gtk_ids:
+        try:
+            wanted.add(int(nilai))
+        except (TypeError, ValueError):
+            continue
+    if not wanted:
+        return {}
+    tanda: dict[int, str] = {}
+    untuk = ",".join("?" * len(wanted))
+    for baris in db.query_all(
+        "SELECT gtk_id, path FROM insentif_ttd WHERE gtk_id IN (%s)" % untuk,
+        tuple(wanted),
+    ):
+        tanda[int(baris["gtk_id"])] = str(baris["path"])
+    return tanda
+
+
+def hapus_ttd_gtk(gtk_id: int) -> bool:
+    """Hapus catat tanda tangan satu orang (berkas dibiarkan di UPLOAD_DIR)."""
+    cursor = db.execute("DELETE FROM insentif_ttd WHERE gtk_id = ?", (gtk_id,))
+    return cursor.rowcount > 0
+
+
+# --------------------------------------------------------------------------- #
 def baca_dl_periode(periode: Mapping[str, Any]) -> dict[str, set[int]]:
     """Tanggal «DL» per kunci orang (hasil unggah absensi e-gov).
 

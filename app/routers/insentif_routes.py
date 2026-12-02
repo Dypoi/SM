@@ -15,7 +15,7 @@ from typing import Any
 from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 
 from .. import auth, config, gtk, insentif, insentif_impor, insentif_pdf, services
 from ..web import render
@@ -25,6 +25,10 @@ log = logging.getLogger("sm.insentif.web")
 router = APIRouter()
 
 NAMA_BERKAS = {"pns": "absensi-pns", "pppk": "absensi-pppk", "spj": "spj-insentif"}
+
+TTD_EKSTENSI = {".png": "image/png", ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg", ".webp": "image/webp",
+                ".bmp": "image/bmp"}
 
 
 def _kembali(alamat: str, level: str, pesan: str) -> RedirectResponse:
@@ -135,6 +139,11 @@ def buka_periode(
             "merah": sorted(merah.items()),
             "grid": grid,
             "ttd": insentif.baca_ttd(periode),
+            "ttd_gtk": insentif.ttd_path_peta(
+                int(baris.get("gtk_id")) for _nama, _label
+                in insentif.DOKUMEN
+                for baris in insentif.roster_periode(periode_id, _nama)
+                if baris.get("gtk_id")),
             "ringkas": insentif.ringkas_spj(insentif.roster_periode(periode_id, "spj")),
             "pengaturan": insentif.baca_pengaturan(),
         },
@@ -274,6 +283,87 @@ def simpan_tanda_tangan(
         return _kembali(f"/insentif/periode/{periode_id}", "err", str(galat))
     return _kembali(f"/insentif/periode/{periode_id}", "ok",
                     "Tanggal & penandatangan disimpan.")
+
+
+@router.post("/insentif/periode/{periode_id}/ttd/penerima")
+async def unggah_ttd_penerima(
+    request: Request,
+    periode_id: int,
+    gtk_id: str = Form(...),
+    berkas: UploadFile = File(...),
+    user: auth.SessionUser = Depends(auth.require_staff),
+):
+    """Unggah/ganti gambar tanda tangan satu penerima (tabel insentif_ttd)."""
+    periode = insentif.get_periode(periode_id)
+    if periode is None:
+        return _kembali("/insentif", "err", "Periode itu tidak ditemukan.")
+    try:
+        penerima = int(gtk_id)
+    except (TypeError, ValueError):
+        return _kembali(f"/insentif/periode/{periode_id}", "err",
+                        "Pilih penerima yang tanda tangannya diunggah.")
+    nama = berkas.filename or "ttd.png"
+    isi = await berkas.read()
+    ekstensi = Path(nama).suffix.lower()
+    if ekstensi not in TTD_EKSTENSI:
+        return _kembali(f"/insentif/periode/{periode_id}", "err",
+                        "Gambar tanda tangan hanya mendukung PNG, JPEG, "
+                        "WEBP atau BMP.")
+    if not isi:
+        return _kembali(f"/insentif/periode/{periode_id}", "err",
+                        "Berkas kosong atau gagal dibaca.")
+    if len(isi) > config.MAX_UPLOAD_BYTES:
+        return _kembali(f"/insentif/periode/{periode_id}", "err",
+                        f"Ukuran gambar melebihi {config.MAX_UPLOAD_MB} MB.")
+    try:
+        simpan = services.save_upload(nama, isi)
+        insentif.simpan_ttd_gtk(penerima, str(simpan.path), simpan.filename)
+    except ValueError as galat:
+        return _kembali(f"/insentif/periode/{periode_id}", "err", str(galat))
+    services.log_audit(user.username, user.role, "insentif_ttd_penerima",
+                      str(penerima), None,
+                      f"Tanda tangan penerima: {simpan.filename}")
+    return _kembali(f"/insentif/periode/{periode_id}", "ok",
+                    "Tanda tangan penerima disimpan; otomatis tercetak "
+                    "di kolom TTD SPJ.")
+
+
+@router.post("/insentif/periode/{periode_id}/ttd/penerima/hapus")
+def hapus_ttd_penerima(
+    request: Request,
+    periode_id: int,
+    gtk_id: str = Form(...),
+    user: auth.SessionUser = Depends(auth.require_staff),
+):
+    """Hapus gambar tanda tangan satu penerima."""
+    periode = insentif.get_periode(periode_id)
+    if periode is None:
+        return _kembali("/insentif", "err", "Periode itu tidak ditemukan.")
+    try:
+        penerima = int(gtk_id)
+    except (TypeError, ValueError):
+        return _kembali(f"/insentif/periode/{periode_id}", "err",
+                        "Penerima tidak dikenal.")
+    if insentif.hapus_ttd_gtk(penerima):
+        services.log_audit(user.username, user.role, "insentif_ttd_penerima",
+                          str(penerima), None, "Tanda tangan dihapus")
+        return _kembali(f"/insentif/periode/{periode_id}", "ok",
+                        "Tanda tangan dihapus; kolom TTD kembali titik.")
+    return _kembali(f"/insentif/periode/{periode_id}", "err",
+                    "Orang ini belum punya tanda tangan.")
+
+
+@router.get("/insentif/ttd/berkas/{gtk_id}")
+def berkas_ttd(gtk_id: int, user: auth.SessionUser = Depends(auth.require_staff)):
+    """Berikan gambar tanda tangan penerima (untuk pratinjau)."""
+    baris = insentif.baca_ttd_gtk(gtk_id)
+    if baris is None:
+        return Response(status_code=404)
+    path = Path(str(baris["path"]))
+    if not path.is_file():
+        return Response(status_code=404)
+    return FileResponse(path, media_type=TTD_EKSTENSI.get(
+        path.suffix.lower(), "application/octet-stream"))
 
 
 def _pdf_response(isi: bytes, nama: str) -> Response:

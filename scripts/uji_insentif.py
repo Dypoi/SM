@@ -617,6 +617,68 @@ async def alur_http() -> None:
 
 asyncio.run(alur_http())
 
+
+async def alur_ttd_http() -> None:
+    """Unggah tanda tangan per penerima, pratinjau, cetak di SPJ, hapus."""
+    import io
+
+    import httpx
+    from PIL import Image
+
+    from app.main import app
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://uji",
+                                 follow_redirects=True) as klien:
+        await klien.post("/login", data={"mode": "staff", "username": "admin",
+                                         "password": "admin123"})
+        buat = await klien.post("/insentif/periode/buat",
+                                data={"tahun": "2026", "bulan": "9", "salin_dari": "0"})
+        pid = str(buat.url).rstrip("/").rsplit("/", 1)[-1].split("?")[0]
+        orang = insentif.roster_periode(int(pid), "spj")[0]
+        gid = int(orang["gtk_id"])
+
+        buf = io.BytesIO()
+        Image.new("RGBA", (200, 80), (0, 0, 0, 0)).save(buf, "PNG")
+        buf.seek(0)
+        up = await klien.post(f"/insentif/periode/{pid}/ttd/penerima",
+                              data={"gtk_id": str(gid)},
+                              files={"berkas": ("ttd.png", buf.read(), "image/png")})
+        cek("HTTP: unggah ttd diterima", "level=ok" in str(up.url), str(up.url))
+        baris = insentif.baca_ttd_gtk(gid)
+        cek("DB: insentif_ttd terisi", baris is not None and baris["path"],
+            str(baris))
+
+        prat = await klien.get(f"/insentif/ttd/berkas/{gid}")
+        cek("HTTP: pratinjau ttd 200 + PNG",
+            prat.status_code == 200 and prat.content.startswith(b"\x89PNG"),
+            f"status {prat.status_code}")
+
+        pdf = await klien.get(f"/insentif/periode/{pid}/pdf/spj")
+        cek("HTTP: PDF SPJ cetak ttd gambar",
+            pdf.status_code == 200 and b"/Subtype /Image" in pdf.content,
+            f"status {pdf.status_code}")
+
+        editor = await klien.get(f"/insentif/periode/{pid}",
+                                 params={"dokumen": "spj"})
+        cek("HTTP: editor punya formulir ttd",
+            f"/insentif/periode/{pid}/ttd/penerima" in editor.text)
+
+        bad = await klien.post(f"/insentif/periode/{pid}/ttd/penerima",
+                               data={"gtk_id": str(gid)},
+                               files={"berkas": ("ttd.txt", b"bukan gambar",
+                                                 "text/plain")})
+        cek("HTTP: ttd bukan gambar ditolak", "level=err" in str(bad.url),
+            str(bad.url))
+
+        hapus = await klien.post(f"/insentif/periode/{pid}/ttd/penerima/hapus",
+                                 data={"gtk_id": str(gid)})
+        cek("HTTP: hapus ttd", "level=ok" in str(hapus.url)
+            and insentif.baca_ttd_gtk(gid) is None, str(hapus.url))
+
+
+asyncio.run(alur_ttd_http())
+
 # --------------------------------------------------------------------------- #
 # 10. Impor rekening awal
 # --------------------------------------------------------------------------- #

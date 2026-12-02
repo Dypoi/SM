@@ -9,6 +9,7 @@ ke halaman berikut dengan kepala grid diulang.
 
 from __future__ import annotations
 
+import zlib
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -362,8 +363,47 @@ def _titik_ttd(nomor: int, lebar_tersedia: float) -> str:
     return angka + "." * jumlah
 
 
+#: tinggi tanda tangan per baris (titik); muat di tinggi baris 22.
+TINGGI_TTD = 15.0
+
+
+def _ttd_gambar(path: str | Path, kolom_lebar: float) -> tuple[float, float, int, int, bytes] | None:
+    """Konversi gambar tanda tangan ke data PDF.
+
+    Balik ``(lebar_pt, tinggi_pt, lebar_px, tinggi_px, RGB-zlib)`` yang
+    sudah disesuaikan kotak kolom TTD; ``None`` bila berkas rusak.
+    Transparensi digabungkan di latar putih agar cetak rapi.
+    """
+    try:
+        from PIL import Image
+
+        with Image.open(path) as buka:
+            img = buka.convert("RGBA") if buka.mode in ("RGBA", "LA", "P") else buka.convert("RGB")
+            if img.mode == "RGBA":
+                latar = Image.new("RGB", img.size, (255, 255, 255))
+                latar.paste(img, mask=img.split()[-1])
+                img = latar
+            elif img.mode != "RGB":
+                img = img.convert("RGB")
+    except Exception:
+        return None
+    lebar_px, tinggi_px = img.size
+    if lebar_px <= 0 or tinggi_px <= 0:
+        return None
+    rasio = lebar_px / tinggi_px
+    lebar_pt = TINGGI_TTD * rasio
+    if lebar_pt > kolom_lebar - 8.0:
+        lebar_pt = kolom_lebar - 8.0
+        tinggi_pt = lebar_pt / rasio
+    else:
+        tinggi_pt = TINGGI_TTD
+    return (lebar_pt, tinggi_pt, lebar_px, tinggi_px,
+            zlib.compress(img.tobytes(), 9))
+
+
 def _baris_spj(isi: list[str], nomor: int, orang: Mapping[str, Any],
-               unit: str, kecamatan: str, y: float) -> float:
+               unit: str, kecamatan: str, y: float,
+               ttd_gambar: tuple[float, float, str] | None = None) -> float:
     x = _sumbu_x(SPJ_LEBAR)
     h = SPJ_TINGGI_BARIS
     nip = insentif.hanya_digit(orang.get("nip"))
@@ -404,8 +444,17 @@ def _baris_spj(isi: list[str], nomor: int, orang: Mapping[str, Any],
     kotak(isi, x[15], y, SPJ_LEBAR[15], h, insentif.rupiah(tarif - pph),
           7.0, False, "tengah")
     ganjil = nomor % 2 == 1
-    ttd1 = _titik_ttd(nomor, SPJ_LEBAR[16] - 4) if ganjil else ""
-    ttd2 = "" if ganjil else _titik_ttd(nomor, SPJ_LEBAR[17] - 4)
+    kolom = 16 if ganjil else 17
+    if ttd_gambar is not None:
+        lebar_pt, tinggi_pt, nama = ttd_gambar
+        gambar(isi, x[kolom] + 2.0, y, lebar_pt, tinggi_pt, nama)
+        ttd1 = ttd2 = ""
+    elif ganjil:
+        ttd1 = _titik_ttd(nomor, SPJ_LEBAR[16] - 4)
+        ttd2 = ""
+    else:
+        ttd1 = ""
+        ttd2 = _titik_ttd(nomor, SPJ_LEBAR[17] - 4)
     kotak(isi, x[16], y, SPJ_LEBAR[16], h, ttd1, 7.0, False, "kiri")
     kotak(isi, x[17], y, SPJ_LEBAR[17], h, ttd2, 7.0, False, "kiri")
     return y - h
@@ -449,9 +498,15 @@ def _kaki_spj(isi: list[str], ringkas: Mapping[str, int], ttd: Mapping[str, str]
     return y - 14
 
 
-def halaman_spj(periode: Mapping[str, Any],
-                roster: Sequence[Mapping[str, Any]]) -> list[bytes]:
-    """Susun halaman-halaman PDF SPJ insentif."""
+def _halaman_spj_lengkap(periode: Mapping[str, Any],
+                         roster: Sequence[Mapping[str, Any]]
+                         ) -> tuple[list[bytes], dict[str, tuple[int, int, bytes]]]:
+    """Susun halaman-halaman PDF SPJ insentif + daftar gambar tanda tangan.
+
+    Tanda tangan per penerima (tabel ``insentif_ttd``) digambar otomatis
+    ke kolom TTD tiap baris; penerima tanpa tanda tangan tetap tanda
+    titik seperti biasa.
+    """
     tahun = int(periode["tahun"])
     bulan = int(periode["bulan"])
     ttd = insentif.baca_ttd(periode)
@@ -464,6 +519,8 @@ def halaman_spj(periode: Mapping[str, Any],
     kecamatan = str(pengaturan.get("kecamatan") or "")
     kota = str(pengaturan.get("kota") or "")
     ringkas = insentif.ringkas_spj(roster)
+    ttd_paths = insentif.ttd_path_peta(orang.get("gtk_id") for orang in roster)
+    gambar_daftar: dict[str, tuple[int, int, bytes]] = {}
 
     tinggi_judul = 3 * 16 + 8
     tinggi_kepala = 30.0
@@ -491,17 +548,34 @@ def halaman_spj(periode: Mapping[str, Any],
         y = _kepala_spj(isi, bulan, y)
         for orang in roster[nomor:nomor + banyak]:
             nomor += 1
-            y = _baris_spj(isi, nomor, orang, unit, kecamatan, y)
+            ttd_baris = None
+            gtk_id = orang.get("gtk_id")
+            path = ttd_paths.get(int(gtk_id)) if gtk_id else None
+            if path:
+                ukuran = _ttd_gambar(path, SPJ_LEBAR[16])
+                if ukuran:
+                    lebar_pt, tinggi_pt, wp, hp, data = ukuran
+                    nama = f"ttd{nomor}"
+                    gambar_daftar[nama] = (wp, hp, data)
+                    ttd_baris = (lebar_pt, tinggi_pt, nama)
+            y = _baris_spj(isi, nomor, orang, unit, kecamatan, y, ttd_baris)
         if urutan == len(kelompok) - 1:
             _kaki_spj(isi, ringkas, ttd, tgl, bulan, tahun, kota, y - 4)
         halaman.append(("\n".join(isi) + "\n").encode("latin-1", "replace"))
-    return halaman
+    return halaman, gambar_daftar
+
+
+def halaman_spj(periode: Mapping[str, Any],
+                roster: Sequence[Mapping[str, Any]]) -> list[bytes]:
+    """Susun halaman-halaman PDF SPJ insentif (tanpa gambar ttd)."""
+    return _halaman_spj_lengkap(periode, roster)[0]
 
 
 def pdf_spj(periode: Mapping[str, Any],
             roster: Sequence[Mapping[str, Any]]) -> bytes:
     """PDF SPJ insentif siap cetak."""
-    return _rakit_pdf(halaman_spj(periode, roster), LEGAL_LEBAR, LEGAL_TINGGI)
+    halaman, gambar_daftar = _halaman_spj_lengkap(periode, roster)
+    return _rakit_pdf(halaman, LEGAL_LEBAR, LEGAL_TINGGI, gambar_daftar)
 
 
 def pdf_gabungan(periode: Mapping[str, Any]) -> bytes:

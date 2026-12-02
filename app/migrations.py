@@ -654,6 +654,23 @@ def _migrasi_012(conn: sqlite3.Connection) -> None:
 #: Setiap entri: (id_migrasi, skrip SQL) atau (id_migrasi, fungsi(conn)).
 Migrasi: Callable[[sqlite3.Connection], None]
 
+def _migrasi_013(conn: sqlite3.Connection) -> None:
+    """Insentif — tanda tangan per penerima GTK.
+
+    Tanda tangan (gambar) disimpan satu per orang (``gtk_id``) melalui
+    ``app/services.save_upload``; dipakai otomatis di kolom TTD setiap
+    baris SPJ. Hapus saat pegawai dihapus (ON DELETE CASCADE).
+    """
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS insentif_ttd (
+            gtk_id      INTEGER PRIMARY KEY
+                        REFERENCES gtk_pegawai(id) ON DELETE CASCADE,
+            path        TEXT NOT NULL,
+            nama_berkas TEXT,
+            diubah      TEXT DEFAULT (datetime('now','localtime'))
+        );
+    """)
+
 MIGRATIONS: list[tuple[str, str | Callable[[sqlite3.Connection], None]]] = [
     (
         "001_skema_awal",
@@ -955,6 +972,10 @@ MIGRATIONS: list[tuple[str, str | Callable[[sqlite3.Connection], None]]] = [
     (
         "012_insentif_pph_nominal",
         _migrasi_012,
+    ),
+    (
+        "013_insentif_ttd_gtk",
+        _migrasi_013,
     ),
 ]
 
