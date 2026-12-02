@@ -621,6 +621,7 @@ asyncio.run(alur_http())
 async def alur_ttd_http() -> None:
     """Unggah tanda tangan per penerima, pratinjau, cetak di SPJ, hapus."""
     import io
+    import re
 
     import httpx
     from PIL import Image
@@ -658,6 +659,16 @@ async def alur_ttd_http() -> None:
         cek("HTTP: PDF SPJ cetak ttd gambar",
             pdf.status_code == 200 and b"/Subtype /Image" in pdf.content,
             f"status {pdf.status_code}")
+        ops = re.findall(rb"q (\d+\.\d+) 0 0 (\d+\.\d+) \d+\.\d+ "
+                         rb"\d+\.\d+ cm /ttd\d+ Do", pdf.content)
+        cek("HTTP: ttd SPJ cukup besar (lebar >= 35pt)",
+            bool(ops) and any(int(float(a)) >= 35 for a, _ in ops), str(ops))
+        cek("HTTP: nomor ttd tetap di kolom SPJ",
+            b"(1) Tj" in pdf.content)
+        pdf_pns = await klien.get(f"/insentif/periode/{pid}/pdf/pns")
+        cek("HTTP: PDF absensi cetak ttd gambar",
+            pdf_pns.status_code == 200 and b"/Subtype /Image" in pdf_pns.content,
+            f"status {pdf_pns.status_code}")
 
         editor = await klien.get(f"/insentif/periode/{pid}",
                                  params={"dokumen": "spj"})

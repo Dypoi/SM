@@ -158,7 +158,8 @@ def _kepala_absensi(isi: list[str], grid: Mapping[str, list],
 
 def _baris_absensi(isi: list[str], grid: Mapping[str, list], nomor: int,
                    orang: Mapping[str, Any], y: float,
-                   dl: Mapping[int, bool] | None = None) -> float:
+                   dl: Mapping[int, bool] | None = None,
+                   ttd_gambar: tuple[float, float, str] | None = None) -> float:
     x = _sumbu_x(ABS_LEBAR)
     nama = str(orang.get("nama_tampil") or "")
     nip = insentif.format_nip_spasi(orang.get("nip"))
@@ -179,8 +180,16 @@ def _baris_absensi(isi: list[str], grid: Mapping[str, list], nomor: int,
           8.5, False, "tengah", None, 0.5)
     kotak(isi, x[3], y, ABS_LEBAR[3], ABS_TINGGI_ORANG, jab_absen,
           9.0, False, "tengah", None, 0.5)
-    kotak(isi, x[19], y, ABS_LEBAR[19], ABS_TINGGI_ORANG, "",
-          9.0, False, "tengah", None, 0.5)
+    if ttd_gambar is not None:
+        lebar_pt, tinggi_pt, nama = ttd_gambar
+        kotak(isi, x[19], y, ABS_LEBAR[19], ABS_TINGGI_ORANG, "",
+              9.0, False, "tengah", None, 0.5)
+        gambar(isi, x[19] + (ABS_LEBAR[19] - lebar_pt) / 2.0,
+               y - (ABS_TINGGI_ORANG - tinggi_pt) / 2.0,
+               lebar_pt, tinggi_pt, nama)
+    else:
+        kotak(isi, x[19], y, ABS_LEBAR[19], ABS_TINGGI_ORANG, "",
+              9.0, False, "tengah", None, 0.5)
     # Dua sub-baris tanda kehadiran (dibiarkan kosong untuk diisi tangan).
     # Tanggal «DL» dari berkas e-gov diisi teks «DL» — TIDAK diwarnai merah
     # (merah hanya untuk tanggal libur nasional/cuti).
@@ -257,9 +266,10 @@ def _kop_absensi(isi: list[str], y: float) -> float:
     return y - KOP_TINGGI
 
 
-def halaman_absensi(dokumen: str, periode: Mapping[str, Any],
-                    roster: Sequence[Mapping[str, Any]]) -> list[bytes]:
-    """Susun halaman-halaman PDF absensi (PNS/PPPK)."""
+def _halaman_absensi_lengkap(dokumen: str, periode: Mapping[str, Any],
+                              roster: Sequence[Mapping[str, Any]]
+                              ) -> tuple[list[bytes], dict[str, tuple[int, int, bytes]]]:
+    """Susun halaman-halaman PDF absensi + daftar gambar tanda tangan."""
     tahun = int(periode["tahun"])
     bulan = int(periode["bulan"])
     merah = insentif.baca_libur_periode(periode)
@@ -271,6 +281,8 @@ def halaman_absensi(dokumen: str, periode: Mapping[str, Any],
         tgl = insentif.tanggal_terakhir(tahun, bulan)
     label = "PNS" if dokumen == "pns" else "PPPK"
     dl_semua = insentif.baca_dl_periode(periode)
+    ttd_paths = insentif.ttd_path_peta(orang.get("gtk_id") for orang in roster)
+    gambar_daftar: dict[str, tuple[int, int, bytes]] = {}
 
     tinggi_judul = 3 * 17 + 8
     tinggi_kepala = 18 + 15 + 11 + 15 + 11
@@ -300,19 +312,38 @@ def halaman_absensi(dokumen: str, periode: Mapping[str, Any],
             nomor += 1
             kunci = insentif_impor.kunci_orang(orang)
             dl_orang = {int(t): True for t in dl_semua.get(kunci, ())}
-            y = _baris_absensi(isi, grid, nomor, orang, y, dl_orang)
+            ttd_baris = None
+            gtk_id = orang.get("gtk_id")
+            path = ttd_paths.get(int(gtk_id)) if gtk_id else None
+            if path:
+                ukuran = _ttd_gambar(path, ABS_LEBAR[19] - 4.0,
+                                     ABS_TINGGI_ORANG - 8.0)
+                if ukuran:
+                    lebar_pt, tinggi_pt, wp, hp, data = ukuran
+                    nama = f"ttd{nomor}"
+                    gambar_daftar[nama] = (wp, hp, data)
+                    ttd_baris = (lebar_pt, tinggi_pt, nama)
+            y = _baris_absensi(isi, grid, nomor, orang, y, dl_orang, ttd_baris)
         if urutan == len(kelompok) - 1:
             _kaki_absensi(isi, merah, ttd, tgl, bulan, tahun, y - 6)
         halaman.append(("\n".join(isi) + "\n").encode("latin-1", "replace"))
-    return halaman
+    return halaman, gambar_daftar
+
+
+def halaman_absensi(dokumen: str, periode: Mapping[str, Any],
+                    roster: Sequence[Mapping[str, Any]]) -> list[bytes]:
+    """Susun halaman-halaman PDF absensi (tanpa gambar ttd)."""
+    return _halaman_absensi_lengkap(dokumen, periode, roster)[0]
 
 
 def pdf_absensi(dokumen: str, periode: Mapping[str, Any],
                roster: Sequence[Mapping[str, Any]]) -> bytes:
     """PDF absensi PNS/PPPK siap cetak."""
-    return _rakit_pdf(halaman_absensi(dokumen, periode, roster),
-                      LEGAL_LEBAR, LEGAL_TINGGI, gambar_kop())
-
+    """PDF absensi PNS/PPPK siap cetak (dengan ttd per baris)."""
+    halaman, gambar_daftar = _halaman_absensi_lengkap(dokumen, periode, roster)
+    daftar = gambar_kop()
+    daftar.update(gambar_daftar)
+    return _rakit_pdf(halaman, LEGAL_LEBAR, LEGAL_TINGGI, daftar)
 
 # --------------------------------------------------------------------------- #
 # SPJ
@@ -363,16 +394,19 @@ def _titik_ttd(nomor: int, lebar_tersedia: float) -> str:
     return angka + "." * jumlah
 
 
-#: tinggi tanda tangan per baris (titik); muat di tinggi baris 22.
-TINGGI_TTD = 15.0
+#: tinggi tanda tangan SPJ per baris (titik); nomor tetap di atasnya.
+TINGGI_TTD = 14.0
 
 
-def _ttd_gambar(path: str | Path, kolom_lebar: float) -> tuple[float, float, int, int, bytes] | None:
+def _ttd_gambar(path: str | Path, lebar_maks: float,
+                tinggi_maks: float) -> tuple[float, float, int, int, bytes] | None:
     """Konversi gambar tanda tangan ke data PDF.
 
     Balik ``(lebar_pt, tinggi_pt, lebar_px, tinggi_px, RGB-zlib)`` yang
-    sudah disesuaikan kotak kolom TTD; ``None`` bila berkas rusak.
-    Transparensi digabungkan di latar putih agar cetak rapi.
+    sudah disesuaikan kotak: gambar discale pas **tanpa distorsi** —
+    lebar dan tinggi dibatasi masing-masing ``lebar_maks``/``tinggi_maks``.
+    Transparensi digabungkan di latar putih agar cetak rapi. ``None``
+    bila berkas rusak.
     """
     try:
         from PIL import Image
@@ -391,12 +425,11 @@ def _ttd_gambar(path: str | Path, kolom_lebar: float) -> tuple[float, float, int
     if lebar_px <= 0 or tinggi_px <= 0:
         return None
     rasio = lebar_px / tinggi_px
-    lebar_pt = TINGGI_TTD * rasio
-    if lebar_pt > kolom_lebar - 8.0:
-        lebar_pt = kolom_lebar - 8.0
+    tinggi_pt = tinggi_maks
+    lebar_pt = tinggi_pt * rasio
+    if lebar_pt > lebar_maks:
+        lebar_pt = lebar_maks
         tinggi_pt = lebar_pt / rasio
-    else:
-        tinggi_pt = TINGGI_TTD
     return (lebar_pt, tinggi_pt, lebar_px, tinggi_px,
             zlib.compress(img.tobytes(), 9))
 
@@ -447,7 +480,12 @@ def _baris_spj(isi: list[str], nomor: int, orang: Mapping[str, Any],
     kolom = 16 if ganjil else 17
     if ttd_gambar is not None:
         lebar_pt, tinggi_pt, nama = ttd_gambar
-        gambar(isi, x[kolom] + 2.0, y, lebar_pt, tinggi_pt, nama)
+        # Garis kolom TTD tetap utuh; nomor tetap di atas gambar.
+        kotak(isi, x[16], y, SPJ_LEBAR[16], h, "", 7.0, False, "kiri")
+        kotak(isi, x[17], y, SPJ_LEBAR[17], h, "", 7.0, False, "kiri")
+        kotak(isi, x[kolom], y, SPJ_LEBAR[kolom], 7.0, str(nomor), 6.0,
+              False, "kiri")
+        gambar(isi, x[kolom] + 2.0, y - 8.0, lebar_pt, tinggi_pt, nama)
         ttd1 = ttd2 = ""
     elif ganjil:
         ttd1 = _titik_ttd(nomor, SPJ_LEBAR[16] - 4)
@@ -552,7 +590,14 @@ def _halaman_spj_lengkap(periode: Mapping[str, Any],
             gtk_id = orang.get("gtk_id")
             path = ttd_paths.get(int(gtk_id)) if gtk_id else None
             if path:
-                ukuran = _ttd_gambar(path, SPJ_LEBAR[16])
+                # Ttd boleh melebar ke kolom TTD kosong sebelahnya
+                # (zigzag: baris ganjil kolom 17 kosong, genap kolom 16
+                # kosong) agar tanda tangan muncul sebesar kenyataan.
+                if nomor % 2 == 1:
+                    lebar_maks = SPJ_LEBAR[16] + SPJ_LEBAR[17] - 4.0
+                else:
+                    lebar_maks = SPJ_LEBAR[17] - 4.0
+                ukuran = _ttd_gambar(path, lebar_maks, TINGGI_TTD)
                 if ukuran:
                     lebar_pt, tinggi_pt, wp, hp, data = ukuran
                     nama = f"ttd{nomor}"
@@ -581,7 +626,15 @@ def pdf_spj(periode: Mapping[str, Any],
 def pdf_gabungan(periode: Mapping[str, Any]) -> bytes:
     """Satu PDF berisi absensi PNS + absensi PPPK + SPJ."""
     pid = int(periode["id"])
-    halaman = halaman_absensi("pns", periode, insentif.roster_periode(pid, "pns"))
-    halaman += halaman_absensi("pppk", periode, insentif.roster_periode(pid, "pppk"))
-    halaman += halaman_spj(periode, insentif.roster_periode(pid, "spj"))
-    return _rakit_pdf(halaman, LEGAL_LEBAR, LEGAL_TINGGI, gambar_kop())
+    pid = int(periode["id"])
+    halaman: list[bytes] = []
+    daftar = gambar_kop()
+    for _dok in ("pns", "pppk"):
+        _h, _g = _halaman_absensi_lengkap(_dok, periode,
+                                          insentif.roster_periode(pid, _dok))
+        halaman += _h
+        daftar.update(_g)
+    _h, _g = _halaman_spj_lengkap(periode, insentif.roster_periode(pid, "spj"))
+    halaman += _h
+    daftar.update(_g)
+    return _rakit_pdf(halaman, LEGAL_LEBAR, LEGAL_TINGGI, daftar)
